@@ -8,9 +8,9 @@
 
 set -o pipefail
 
-# match qt version prefix. E.g 5 --> 5.15.2, 5.12 --> 5.12.10
+# match version prefix. E.g qt 5 --> 5.15.2, 5.12 --> 5.12.10; libtorrent 2.1 --> 2.1.3
 export QT_VER_PREFIX="6"
-export LIBTORRENT_BRANCH="RC_1_2"
+export LIBTORRENT_VER_PREFIX="2.1"
 export LC_ALL="C.UTF-8"
 export DEBIAN_FRONTEND=noninteractive
 export PKG_CONFIG_PATH=/usr/local/lib64/pkgconfig
@@ -78,7 +78,7 @@ prepare_baseenv() {
     make \
     file \
     desktop-file-utils \
-    git \
+    jq \
     libbrotli-dev \
     libfontconfig1-dev \
     libfreetype6-dev \
@@ -163,7 +163,7 @@ prepare_buildenv() {
 }
 
 prepare_ssl() {
-  openssl_filename="$(retry curl -ksSL --compressed https://openssl-library.org/source/ \| grep -o "'>openssl-3\(\.[0-9]*\)*tar.gz<'" \| grep -o "'[^>]*.tar.gz'" \| head -1)"
+  openssl_filename="$(retry curl -ksSL --compressed https://openssl-library.org/source/ \| grep -o "'>openssl-4\.[0-9][0-9]*\.[0-9][0-9]*\.tar\.gz<'" \| tr -d "'><'" \| sort -V \| tail -1)"
   openssl_ver="$(echo "${openssl_filename}" | sed -r 's/openssl-(.+)\.tar\.gz/\1/')"
   echo "openssl version: ${openssl_ver}"
   openssl_latest_url="https://github.com/openssl/openssl/archive/refs/tags/${openssl_filename}"
@@ -251,7 +251,7 @@ prepare_qt() {
 prepare_libboost() {
   # Boost >= 1.69: boost::system is header-only.
   # libtorrent only links Boost::headers (see CMakeLists.txt).
-  boost_ver="1.86.0"
+  boost_ver="$(retry curl -ksSL --compressed https://www.boost.org/releases/latest/ \| grep -o "'boost_[0-9]*_[0-9]*_[0-9]*\.tar\.bz2'" \| head -1 \| sed -r "'s/boost_([0-9]+)_([0-9]+)_([0-9]+)\.tar\.bz2/\1.\2.\3/'")"
   echo "boost version ${boost_ver}"
   if [ ! -f "${DOWNLOADS_DIR}/boost-${boost_ver}.tar.bz2" ]; then
     boost_latest_url="https://sourceforge.net/projects/boost/files/boost/${boost_ver}/boost_${boost_ver//./_}.tar.bz2/download"
@@ -265,26 +265,20 @@ prepare_libboost() {
 
 prepare_libtorrent() {
   # build libtorrent-rasterbar
-  echo "libtorrent-rasterbar branch: ${LIBTORRENT_BRANCH}"
-  libtorrent_git_url="https://github.com/arvidn/libtorrent.git"
+  libtorrent_ver="$(retry curl -ksSL --compressed https://api.github.com/repos/arvidn/libtorrent/releases \| jq -r "'.[].tag_name'" \| grep "'^v${LIBTORRENT_VER_PREFIX}\.[0-9]*$'" \| sort -V \| tail -1 \| sed "'s/^v//'")"
+  echo "libtorrent-rasterbar version: ${libtorrent_ver}"
+  libtorrent_filename="libtorrent-rasterbar-${libtorrent_ver}.tar.gz"
+  libtorrent_url="https://github.com/arvidn/libtorrent/releases/download/v${libtorrent_ver}/${libtorrent_filename}"
   if [ x"${USE_CHINA_MIRROR}" = x1 ]; then
-    libtorrent_git_url="https://gh-proxy.org/${libtorrent_git_url}"
+    libtorrent_url="https://gh-proxy.org/${libtorrent_url}"
   fi
-  if [ ! -d "/usr/src/libtorrent-rasterbar-${LIBTORRENT_BRANCH}/" ]; then
-    retry git clone --depth 1 --recursive --shallow-submodules --branch "${LIBTORRENT_BRANCH}" \
-      "${libtorrent_git_url}" \
-      "/usr/src/libtorrent-rasterbar-${LIBTORRENT_BRANCH}/"
+  if [ ! -f "${DOWNLOADS_DIR}/${libtorrent_filename}" ]; then
+    retry curl -kSL "${libtorrent_url}" -o "${DOWNLOADS_DIR}/${libtorrent_filename}.part"
+    mv -fv "${DOWNLOADS_DIR}/${libtorrent_filename}.part" "${DOWNLOADS_DIR}/${libtorrent_filename}"
   fi
-  cd "/usr/src/libtorrent-rasterbar-${LIBTORRENT_BRANCH}/"
-  if ! git pull; then
-    # if pull failed, retry clone the repository.
-    cd /
-    rm -fr "/usr/src/libtorrent-rasterbar-${LIBTORRENT_BRANCH}/"
-    retry git clone --depth 1 --recursive --shallow-submodules --branch "${LIBTORRENT_BRANCH}" \
-      "${libtorrent_git_url}" \
-      "/usr/src/libtorrent-rasterbar-${LIBTORRENT_BRANCH}/"
-    cd "/usr/src/libtorrent-rasterbar-${LIBTORRENT_BRANCH}/"
-  fi
+  mkdir -p "/usr/src/libtorrent-rasterbar-${libtorrent_ver}/"
+  tar -zxf "${DOWNLOADS_DIR}/${libtorrent_filename}" -C "/usr/src/libtorrent-rasterbar-${libtorrent_ver}/" --strip-components 1
+  cd "/usr/src/libtorrent-rasterbar-${libtorrent_ver}/"
   rm -fr build/CMakeCache.txt
   cmake \
     -B build \
